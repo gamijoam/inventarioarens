@@ -17,11 +17,17 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlencode, urlparse, urlunparse
 
+import mcp.shared.version
 from mcp.server.auth.provider import AccessToken, AuthorizationCode, AuthorizationParams, OAuthClientInformationFull, OAuthToken, RefreshToken
 from mcp.server.auth.settings import AuthSettings, ClientRegistrationOptions, RevocationOptions
 from mcp.server.fastmcp import FastMCP
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, PlainTextResponse, RedirectResponse
+
+# Soporte retrocompatible para clientes (como Claude) que envían la versión inicial de protocolo
+for _proto in ("2024-10-07",):
+    if _proto not in mcp.shared.version.SUPPORTED_PROTOCOL_VERSIONS:
+        mcp.shared.version.SUPPORTED_PROTOCOL_VERSIONS.insert(0, _proto)
 
 
 ADMIN_SCOPE = "vps.admin"
