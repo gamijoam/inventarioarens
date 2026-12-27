@@ -172,7 +172,10 @@ deploy_single_instance() {
     if docker compose -f "$coolify_compose" config --services | grep -qx "scheduler"; then
       services+=("scheduler")
     fi
-    docker compose -f "$coolify_compose" up -d --build --no-deps "${services[@]}"
+    docker compose -f "$coolify_compose" build "${services[@]}"
+    docker compose -f "$coolify_compose" up -d --no-recreate db redis
+    docker compose -f "$coolify_compose" up -d --no-deps "${services[@]}"
+    docker compose -f "$coolify_compose" start db redis || true
 
     if [ "$SKIP_MIGRATIONS" = false ]; then
       echo ">> [4/6] Ejecutando migraciones dentro de $app_container..."

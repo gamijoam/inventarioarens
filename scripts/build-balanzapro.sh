@@ -20,7 +20,10 @@ fi
 chown -R www-data:www-data "$BALANZAPRO_DIR/frontend/dist"
 
 echo "=== Redesplegando contenedor app en Coolify ==="
-docker compose -f "$COOLIFY_COMPOSE" up -d --build --no-deps app
+docker compose -f "$COOLIFY_COMPOSE" build app
+docker compose -f "$COOLIFY_COMPOSE" up -d --no-recreate db redis
+docker compose -f "$COOLIFY_COMPOSE" up -d --no-deps app
+docker compose -f "$COOLIFY_COMPOSE" start db redis || true
 
 echo "=== Limpiando caches de Laravel dentro de $APP_CONTAINER ==="
 docker exec "$APP_CONTAINER" php artisan optimize:clear
