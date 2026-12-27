@@ -1,0 +1,9 @@
+.git
+build
+frontend/*
+!frontend/dist
+graphify-out
+docker/db-init
+docker/postgres-data
+storage
+public/downloads

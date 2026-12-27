@@ -1,0 +1,89 @@
+services:
+  db:
+    image: postgres:16-alpine
+    restart: always
+    environment:
+      POSTGRES_DB: ${DB_DATABASE:-inventory_balanzapro}
+      POSTGRES_USER: ${DB_USERNAME:-balanzapro_app}
+      POSTGRES_PASSWORD: ${DB_PASSWORD}
+      TZ: America/Caracas
+    volumes:
+      - /opt/balanzapro-cloud/docker/postgres-data:/var/lib/postgresql/data
+      - /opt/balanzapro-cloud/docker/db-init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USERNAME:-balanzapro_app} -d ${DB_DATABASE:-inventory_balanzapro}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    restart: always
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  app:
+    build: /opt/balanzapro-cloud
+    restart: always
+    environment:
+      DB_HOST: db
+      DB_PORT: 5432
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+    volumes:
+      - /opt/balanzapro-cloud/storage:/var/www/html/storage
+      - /opt/balanzapro-cloud/public/downloads:/var/www/html/public/downloads
+      - /opt/balanzapro-cloud/frontend/dist:/var/www/html/frontend/dist:ro
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.balanzapro.rule=Host(`app.balanzapro.com`)"
+      - "traefik.http.routers.balanzapro.entrypoints=https"
+      - "traefik.http.routers.balanzapro.tls.certresolver=letsencrypt"
+      - "traefik.http.services.balanzapro.loadbalancer.server.port=80"
+
+  queue:
+    build: /opt/balanzapro-cloud
+    restart: always
+    command: ["php", "artisan", "queue:work", "database", "--queue=imports,default", "--sleep=3", "--tries=1", "--timeout=3600"]
+    environment:
+      DB_HOST: db
+      DB_PORT: 5432
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      DB_QUEUE_RETRY_AFTER: "3900"
+    volumes:
+      - /opt/balanzapro-cloud/storage:/var/www/html/storage
+      - /opt/balanzapro-cloud/public/downloads:/var/www/html/public/downloads
+      - /opt/balanzapro-cloud/frontend/dist:/var/www/html/frontend/dist:ro
+    depends_on:
+      app:
+        condition: service_started
+      db:
+        condition: service_healthy
+
+  sync:
+    build: /opt/balanzapro-cloud
+    restart: always
+    command: ["sh", "-c", "while true; do php artisan sync:apply-all-inboxes --limit=200 || true; sleep 15; done"]
+    environment:
+      DB_HOST: db
+      DB_PORT: 5432
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+    volumes:
+      - /opt/balanzapro-cloud/storage:/var/www/html/storage
+      - /opt/balanzapro-cloud/public/downloads:/var/www/html/public/downloads
+      - /opt/balanzapro-cloud/frontend/dist:/var/www/html/frontend/dist:ro
+    depends_on:
+      app:
+        condition: service_started
+      db:
+        condition: service_healthy

@@ -1,9 +1,13 @@
 #!/usr/bin/env bash
 # scripts/build-balanzapro.sh
-# Compila el frontend para BalanzaPro en su propia rama y limpia caches.
+# Compila el frontend para BalanzaPro y redespliega el contenedor Coolify.
 set -euo pipefail
+export COREPACK_ENABLE_DOWNLOAD_PROMPT=0
 
 BALANZAPRO_DIR="/opt/balanzapro-cloud"
+COOLIFY_COMPOSE="/data/coolify/services/lhqymdc3igddlf2yl1mi5dr0/docker-compose.yml"
+APP_CONTAINER="app-lhqymdc3igddlf2yl1mi5dr0"
+
 echo "=== Compilando frontend para BalanzaPro ==="
 cd "$BALANZAPRO_DIR/frontend"
 pnpm run build
@@ -15,8 +19,10 @@ fi
 
 chown -R www-data:www-data "$BALANZAPRO_DIR/frontend/dist"
 
-echo "=== Limpiando caches de Laravel ==="
-php "$BALANZAPRO_DIR/artisan" optimize:clear
-systemctl reload php8.4-fpm
+echo "=== Redesplegando contenedor app en Coolify ==="
+docker compose -f "$COOLIFY_COMPOSE" up -d --build --no-deps app
+
+echo "=== Limpiando caches de Laravel dentro de $APP_CONTAINER ==="
+docker exec "$APP_CONTAINER" php artisan optimize:clear
 
 echo "=== Listo: app.balanzapro.com actualizado con exito ==="

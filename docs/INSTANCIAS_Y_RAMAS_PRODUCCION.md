@@ -10,7 +10,7 @@ El servidor VPS Contabo (`212.28.176.157`) aloja 4 instalaciones independientes 
 
 | Instancia | Dominio Público | Puerto Nginx | Base de Datos PostgreSQL | Rama en GitHub y Local | Propósito del Negocio |
 |---|---|---|---|---|---|
-| **BalanzaPro** | `app.balanzapro.com` | `172.18.0.1:8086` | `inventory_balanzapro` | `client/balanzapro` | Sistema POS y administrativo enfocado en pesaje comercial con balanzas HID, generación de instalador `.exe` todo-en-uno y catálogo con precios flexibles. |
+| **BalanzaPro** | `app.balanzapro.com` | Coolify / Docker (`lhqymdc3igddlf2yl1mi5dr0`) | `inventory_balanzapro` | `client/balanzapro` | Sistema POS y administrativo enfocado en pesaje comercial con balanzas HID, instalador Windows todo-en-uno (`BalanzaPro-Setup.exe`) y agente LAN de impresión (`BalanzaPro-Impresor-Setup.exe`). |
 | **Repuestos Avilacar** | `app.repuestosavilacar.com` | `172.18.0.1:8084` | `inventory_repuestosavilacar` | `client/repuestosavilacar` | Comercio de autopartes y repuestos automotrices. POS adaptado, buscador multitoken por repuesto y validación estricta de pagos. |
 | **Tiendas Arens** | `app.tiendasarens.com` | `172.18.0.1:8082` | `inventory_tiendasarens` | `client/tiendasarens` | Tiendas de ropa y retail comercial multi-sucursal. |
 | **Inventario Arens (Master)** | `app.miinventariofacil.com` | `172.18.0.1:8080` | `inventory_arens` | `main` | SaaS Master y núcleo base compartido del sistema. Sirve como base canónica para nuevas características y spinoffs. |
@@ -21,12 +21,13 @@ El servidor VPS Contabo (`212.28.176.157`) aloja 4 instalaciones independientes 
 
 ### 2.1 BalanzaPro (`/opt/balanzapro-cloud`)
 - **Rama:** `client/balanzapro`
+- **Despliegue en nube:** Coolify + Docker Compose (`/data/coolify/services/lhqymdc3igddlf2yl1mi5dr0/docker-compose.yml`), contenedores `app`, `queue`, `sync`, `db` (`postgres:16-alpine`) y `redis` (`redis:7-alpine`). Base de datos persistente en `/opt/balanzapro-cloud/docker/postgres-data` (excluida de Git y de `git clean`).
 - **Público objetivo:** Fruterías, carnicerías, charcuterías, bodegones y comercios que operan con balanzas electrónicas en mostrador.
 - **Características exclusivas:**
   - Integración nativa con balanzas electrónicas por puerto USB/HID (`scale-agent.exe` en Go).
   - Precios de venta configurables por debajo del costo (eliminación de restricción rígida).
   - Catálogo optimizado con imágenes ampliadas y botón de eliminación rápido en cabecera.
-  - Generador de instalador Windows Todo-en-Uno (`BalanzaPro-Setup.exe`) descargable desde la sección de Configuración web.
+  - Instalador único Windows Todo-en-Uno (`BalanzaPro-Setup.exe` — Go + WebView2 + FrankenPHP + NSIS) descargable desde Configuración web, junto con `BalanzaPro-Impresor-Setup.exe` para cajas secundarias. (Los instaladores modulares legacy de Electron y Motor Local fueron retirados en `client/balanzapro`.)
 
 ### 2.2 Repuestos Avilacar (`/opt/repuestosavilacar-cloud`)
 - **Rama:** `client/repuestosavilacar`
@@ -83,8 +84,8 @@ Si estás conectado por SSH al VPS, cuentas con scripts optimizados:
 
 #### Desplegar cualquier instancia:
 ```bash
-# Desplegar BalanzaPro con la última versión de su rama:
-bash /opt/inventarioarens-cloud/scripts/deploy-target-instance.sh balanzapro client/balanzapro
+# Desplegar BalanzaPro (detecta Coolify/Docker automáticamente):
+bash /opt/balanzapro-cloud/scripts/deploy-target-instance.sh balanzapro client/balanzapro
 
 # Desplegar Avilacar:
 bash /opt/inventarioarens-cloud/scripts/deploy-target-instance.sh repuestosavilacar client/repuestosavilacar
@@ -92,12 +93,13 @@ bash /opt/inventarioarens-cloud/scripts/deploy-target-instance.sh repuestosavila
 # Opciones adicionales:
 #   --skip-migrations   (no corre php artisan migrate)
 #   --skip-composer     (no corre composer install)
-#   --clean-checkout    (fuerza reset limpio)
+#   --clean-checkout    (fuerza reset limpio; preserva storage/, .env, docker/postgres-data/, docker/db-init/ y build/)
 ```
 
-#### Compilar y publicar el instalador .EXE:
+#### Compilar y publicar el instalador .EXE todo-en-uno:
 ```bash
-bash /opt/balanzapro-cloud/scripts/build-installer-direct.sh --version=1.0.0 --target=balanzapro --publish
+# Si se omite --version, usa la versión de frontend/package.json
+bash /opt/balanzapro-cloud/scripts/build-installer-direct.sh --target=balanzapro --publish
 ```
 
 ---

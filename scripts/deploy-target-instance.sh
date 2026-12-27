@@ -15,6 +15,7 @@
 #   --clean-checkout     Forzar checkout limpio (git reset --hard origin/<ref>)
 
 set -euo pipefail
+export COREPACK_ENABLE_DOWNLOAD_PROMPT=0
 
 TARGET="${1:-}"
 REF="${2:-main}"
@@ -72,6 +73,26 @@ resolve_instance_meta() {
   esac
 }
 
+resolve_coolify_meta() {
+  local inst="$1"
+  case "$inst" in
+    balanzapro)
+      echo "/data/coolify/services/lhqymdc3igddlf2yl1mi5dr0/docker-compose.yml:app-lhqymdc3igddlf2yl1mi5dr0"
+      ;;
+    repuestosavilacar)
+      echo "/data/coolify/services/qsarglf0liqbirrfwhj4qvis/docker-compose.yml:app-qsarglf0liqbirrfwhj4qvis"
+      ;;
+    inventarioarens)
+      echo "/data/coolify/services/3e7fv7x1dhena3y86jpjmsph/docker-compose.yml:app-3e7fv7x1dhena3y86jpjmsph"
+      ;;
+    *)
+      echo ""
+      ;;
+  esac
+}
+
+NEED_HOST_PHP_RELOAD=false
+
 deploy_single_instance() {
   local inst="$1"
   local meta
@@ -108,7 +129,7 @@ deploy_single_instance() {
     if [ "$CLEAN_CHECKOUT" = true ]; then
       echo ">> [AVISO] Se detectaron cambios locales no commiteados. --clean-checkout activo: limpiando..."
       git reset --hard "origin/$REF"
-      git clean -fd -e "storage/" -e ".env"
+      git clean -fd -e "storage/" -e ".env" -e "docker/postgres-data/" -e "docker/db-init/" -e "build/"
     else
       echo ">> [ERROR] El working tree en $target_dir tiene $dirty_files cambios sin commitear."
       echo "   Para no perder cambios, el despliegue se cancela. Usa --clean-checkout si deseas forzar."
@@ -124,46 +145,90 @@ deploy_single_instance() {
     echo ">> [2/6] Sincronizando frontend precompilado desde $DIST_DIR..."
     mkdir -p "$target_dir/frontend/dist"
     rsync -a --delete "$DIST_DIR/" "$target_dir/frontend/dist/"
+    if [ -d "$target_dir/frontend/dist/admin" ]; then
+      cp -rf "$target_dir/frontend/dist/admin/"* "$target_dir/frontend/dist/"
+    fi
+    chown -R "$target_user:$target_group" "$target_dir/frontend/dist"
+  elif [ ! -f "$target_dir/frontend/dist/index.html" ]; then
+    echo ">> [2/6] frontend/dist/index.html no existe; compilando frontend..."
+    pnpm --dir "$target_dir/frontend" run build
+    if [ -d "$target_dir/frontend/dist/admin" ]; then
+      cp -rf "$target_dir/frontend/dist/admin/"* "$target_dir/frontend/dist/"
+    fi
     chown -R "$target_user:$target_group" "$target_dir/frontend/dist"
   else
     echo ">> [2/6] Sin dist-dir suministrado; se conserva el bundle frontend existente."
   fi
 
-  # 4. Composer install (si no se omite)
-  if [ "$SKIP_COMPOSER" = false ]; then
-    echo ">> [3/6] Verificando dependencias Composer..."
-    if git diff HEAD@{1} --name-only -- composer.lock 2>/dev/null | grep -q composer.lock; then
-      echo "   composer.lock cambió: ejecutando composer install..."
-      composer install --no-dev --no-interaction --prefer-dist --optimize-autoloader
-    else
-      echo "   composer.lock sin cambios recientes; saltando install."
+  local coolify_meta coolify_compose="" app_container=""
+  coolify_meta=$(resolve_coolify_meta "$inst")
+  if [ -n "$coolify_meta" ]; then
+    IFS=":" read -r coolify_compose app_container <<< "$coolify_meta"
+  fi
+
+  if [ -n "$coolify_compose" ] && [ -f "$coolify_compose" ] && docker ps --format '{{.Names}}' | grep -qx "$app_container"; then
+    echo ">> [3/6] Modo Coolify/Docker detectado ($app_container). Reconstruyendo servicios de aplicación..."
+    local services=("app" "queue" "sync")
+    if docker compose -f "$coolify_compose" config --services | grep -qx "scheduler"; then
+      services+=("scheduler")
     fi
+    docker compose -f "$coolify_compose" up -d --build --no-deps "${services[@]}"
+
+    if [ "$SKIP_MIGRATIONS" = false ]; then
+      echo ">> [4/6] Ejecutando migraciones dentro de $app_container..."
+      docker exec "$app_container" php artisan migrate --force
+    else
+      echo ">> [4/6] Migraciones omitidas (--skip-migrations)."
+    fi
+
+    echo ">> [5/6] Refrescando cachés de Laravel dentro de $app_container..."
+    docker exec "$app_container" php artisan optimize:clear
+    docker exec "$app_container" php artisan config:cache
+    docker exec "$app_container" php artisan route:cache
+
+    echo ">> [6/6] Verificando salud HTTPS de la instancia..."
+    local http_code
+    http_code=$(curl -sS -o /dev/null -w "%{http_code}" "https://${target_domain}/" || echo "000")
+    echo "   Respuesta HTTPS: $http_code (https://${target_domain}/)"
   else
-    echo ">> [3/6] Composer install omitido (--skip-composer)."
+    NEED_HOST_PHP_RELOAD=true
+
+    # 4. Composer install (si no se omite)
+    if [ "$SKIP_COMPOSER" = false ]; then
+      echo ">> [3/6] Verificando dependencias Composer..."
+      if git diff HEAD@{1} --name-only -- composer.lock 2>/dev/null | grep -q composer.lock; then
+        echo "   composer.lock cambió: ejecutando composer install..."
+        composer install --no-dev --no-interaction --prefer-dist --optimize-autoloader
+      else
+        echo "   composer.lock sin cambios recientes; saltando install."
+      fi
+    else
+      echo ">> [3/6] Composer install omitido (--skip-composer)."
+    fi
+
+    # 5. Migraciones de DB
+    if [ "$SKIP_MIGRATIONS" = false ]; then
+      echo ">> [4/6] Ejecutando migraciones de base de datos..."
+      php artisan migrate --force
+    else
+      echo ">> [4/6] Migraciones omitidas (--skip-migrations)."
+    fi
+
+    # 6. Caches y optimizaciones
+    echo ">> [5/6] Refrescando cachés de Laravel..."
+    php artisan optimize:clear
+    php artisan config:cache
+    php artisan route:cache
+
+    # 7. Permisos de carpetas críticas
+    chown -R "$target_user:$target_group" storage bootstrap/cache
+
+    # 8. Healthcheck
+    echo ">> [6/6] Verificando salud HTTP de la instancia..."
+    local http_code
+    http_code=$(curl -sS -o /dev/null -w "%{http_code}" -H "Host: $target_domain" "http://127.0.0.1:${target_port}/" || echo "000")
+    echo "   Respuesta HTTP: $http_code (Host: $target_domain en 127.0.0.1:$target_port)"
   fi
-
-  # 5. Migraciones de DB
-  if [ "$SKIP_MIGRATIONS" = false ]; then
-    echo ">> [4/6] Ejecutando migraciones de base de datos..."
-    php artisan migrate --force
-  else
-    echo ">> [4/6] Migraciones omitidas (--skip-migrations)."
-  fi
-
-  # 6. Caches y optimizaciones
-  echo ">> [5/6] Refrescando cachés de Laravel..."
-  php artisan optimize:clear
-  php artisan config:cache
-  php artisan route:cache
-
-  # 7. Permisos de carpetas críticas
-  chown -R "$target_user:$target_group" storage bootstrap/cache
-
-  # 8. Healthcheck
-  echo ">> [6/6] Verificando salud HTTP de la instancia..."
-  local http_code
-  http_code=$(curl -sS -o /dev/null -w "%{http_code}" -H "Host: $target_domain" "http://127.0.0.1:${target_port}/" || echo "000")
-  echo "   Respuesta HTTP: $http_code (Host: $target_domain en 127.0.0.1:$target_port)"
 
   local current_commit
   current_commit=$(git rev-parse --short HEAD)
@@ -180,6 +245,8 @@ else
 fi
 
 echo "============================================================"
-echo ">> Recargando PHP-FPM..."
-systemctl reload php8.4-fpm
+if [ "$NEED_HOST_PHP_RELOAD" = true ]; then
+  echo ">> Recargando PHP-FPM del host..."
+  systemctl reload php8.4-fpm
+fi
 echo ">> Despliegue completado con éxito."

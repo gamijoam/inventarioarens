@@ -45,3 +45,5 @@ Thumbs.db
 
 storage/backups/
 DOCUMENTOS/
+/docker/postgres-data/
+/docker/db-init/

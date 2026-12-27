@@ -8,7 +8,7 @@
 set -Eeuo pipefail
 
 REPO_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
-VERSION="1.0.0"
+VERSION="$(node -p "require('${REPO_DIR}/frontend/package.json').version" 2>/dev/null || echo '1.0.0')"
 TARGET="balanzapro"
 PUBLISH=false
 SKIP_FRONTEND=false

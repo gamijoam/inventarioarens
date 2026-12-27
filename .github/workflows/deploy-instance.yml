@@ -140,7 +140,12 @@ jobs:
             fi
             
             # Ejecutar el script central de despliegue
-            bash /opt/inventarioarens-cloud/scripts/deploy-target-instance.sh "$TARGET" "$REF" $EXTRA_ARGS
+            if [ "$TARGET" = "balanzapro" ] && [ -f /opt/balanzapro-cloud/scripts/deploy-target-instance.sh ]; then
+              DEPLOY_SCRIPT="/opt/balanzapro-cloud/scripts/deploy-target-instance.sh"
+            else
+              DEPLOY_SCRIPT="/opt/inventarioarens-cloud/scripts/deploy-target-instance.sh"
+            fi
+            bash "$DEPLOY_SCRIPT" "$TARGET" "$REF" $EXTRA_ARGS
             
             # Limpiar temporal de dist
             rm -rf "/tmp/gh-dist-${{ github.run_id }}" || true

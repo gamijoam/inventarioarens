@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
+export COREPACK_ENABLE_DOWNLOAD_PROMPT=0
 
 REPO_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 VERSION="${APP_VERSION:-1.0.0}"
@@ -97,7 +98,10 @@ if find "$BACKEND" -type f \( -name '.env' -o -name '.env.*' -o -name '*.sqlite'
   exit 2
 fi
 
-RUNTIME_SOURCE="$REPO_DIR/build/windows-runtime/frankenphp"
+RUNTIME_SOURCE="${WINDOWS_RUNTIME_DIR:-$REPO_DIR/build/windows-runtime/frankenphp}"
+if [[ ! -d "$RUNTIME_SOURCE" && -d "/opt/inventarioarens-cloud/build/windows-runtime/frankenphp" ]]; then
+  RUNTIME_SOURCE="/opt/inventarioarens-cloud/build/windows-runtime/frankenphp"
+fi
 for required in php.exe php.ini frankenphp.exe php8ts.dll ext/php_pdo_sqlite.dll ext/php_sqlite3.dll ext/php_zip.dll ext/php_mbstring.dll ext/php_fileinfo.dll ext/php_openssl.dll ext/php_curl.dll ext/php_gd.dll ext/php_intl.dll ext/php_sodium.dll; do
   test -f "$RUNTIME_SOURCE/$required" || { echo "Falta el componente PHP requerido: $required" >&2; exit 2; }
 done

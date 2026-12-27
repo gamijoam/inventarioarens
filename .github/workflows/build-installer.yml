@@ -56,19 +56,19 @@ jobs:
               --target="${TARGET}" \
               --publish
             
-            PORT="8086"
             case "$TARGET" in
-              balanzapro) PORT="8086" ;;
-              tiendasarens) PORT="8082" ;;
-              repuestosavilacar) PORT="8084" ;;
-              inventarioarens) PORT="8080" ;;
+              balanzapro) BASE_URL="https://app.balanzapro.com" ;;
+              tiendasarens) BASE_URL="https://app.tiendasarens.com" ;;
+              repuestosavilacar) BASE_URL="https://app.repuestosavilacar.com" ;;
+              inventarioarens) BASE_URL="https://app.miinventariofacil.com" ;;
+              *) echo "Target desconocido: $TARGET" >&2; exit 1 ;;
             esac
             
             echo "=========================================================="
-            echo "Verificando endpoint de descarga web..."
-            curl -fsS "http://127.0.0.1:${PORT}/downloads/BalanzaPro-Setup.manifest.json"
+            echo "Verificando endpoint de descarga web (${BASE_URL})..."
+            curl -fsS "${BASE_URL}/downloads/BalanzaPro-Setup.manifest.json"
             echo ""
-            echo "Instalador publicado exitosamente en /downloads/BalanzaPro-Setup.exe"
+            echo "Instalador publicado exitosamente en ${BASE_URL}/downloads/BalanzaPro-Setup.exe"
             echo "=========================================================="
 
       - name: Crear GitHub Release si fue solicitado
