@@ -39,9 +39,12 @@ rsync -a --exclude=node_modules --exclude=dist --exclude=.vite --exclude=coverag
   --exclude=release --exclude=build --exclude=e2e --exclude=electron \
   --exclude=.tanstack --exclude=.vscode --exclude=.husky \
   "$REPO_DIR/frontend/" "$FRONTEND_STAGE/"
-pnpm --dir "$FRONTEND_STAGE" install --frozen-lockfile --store-dir "$WORK_DIR/pnpm-store"
-pnpm --dir "$FRONTEND_STAGE" run build:balanzapro-pos
-pnpm --dir "$FRONTEND_STAGE" run build:balanzapro-admin
+(
+  cd "$FRONTEND_STAGE"
+  pnpm install --frozen-lockfile --store-dir "$WORK_DIR/pnpm-store"
+  pnpm run build:balanzapro-pos
+  pnpm run build:balanzapro-admin
+)
 
 WEB_DIR="$WORK_DIR/web"
 mkdir -p -- "$WEB_DIR/assets"
