@@ -222,6 +222,230 @@ class SalesReturnSyncTest extends TestCase
         $this->assertSame(0, DB::table('stock_balances')->where('tenant_id', $tenant->id)->whereNull('product_variant_id')->count());
     }
 
+    public function test_sales_return_from_local_resolves_native_cloud_sale_when_origin_is_unknown(): void
+    {
+        $tenant = Tenant::create(['name' => 'Empresa retorno nube', 'slug' => 'empresa-retorno-nube']);
+        app(TenantManager::class)->set($tenant);
+        setPermissionsTeamId($tenant->id);
+
+        $branch = Branch::create(['name' => 'Sucursal nube', 'code' => 'BR-CLOUD']);
+        $warehouse = Warehouse::create(['branch_id' => $branch->id, 'name' => 'Almacen nube', 'code' => 'WH-CLOUD']);
+        $productId = Product::query()->insertGetId([
+            'tenant_id' => $tenant->id,
+            'name' => 'Caucho moto',
+            'sku' => 'SKU-CLOUD-RET',
+            'tracking_type' => Product::TRACKING_QUANTITY,
+            'base_price' => 25,
+            'sale_currency' => Product::CURRENCY_USD,
+        ]);
+
+        DB::table('stock_balances')->insert([
+            'tenant_id' => $tenant->id,
+            'warehouse_id' => $warehouse->id,
+            'product_id' => $productId,
+            'quantity_available' => 4,
+            'quantity_reserved' => 0,
+            'quantity_damaged' => 0,
+        ]);
+
+        $nativeSaleId = DB::table('sales')->insertGetId([
+            'tenant_id' => $tenant->id,
+            'status' => 'confirmed',
+            'total_base_amount' => 25,
+            'total_local_amount' => 1000,
+            'sync_source_node_code' => null,
+            'sync_source_id' => null,
+            'confirmed_at' => now(),
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        $nativeSaleItemId = DB::table('sale_items')->insertGetId([
+            'tenant_id' => $tenant->id,
+            'sale_id' => $nativeSaleId,
+            'warehouse_id' => $warehouse->id,
+            'product_id' => $productId,
+            'quantity' => 1,
+            'sale_currency' => 'USD',
+            'unit_price' => 25,
+            'total_amount' => 25,
+            'base_unit_price' => 25,
+            'base_total_amount' => 25,
+            'sync_source_node_code' => null,
+            'sync_source_id' => null,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        DB::table('accounts_receivables')->insert([
+            'tenant_id' => $tenant->id,
+            'sale_id' => $nativeSaleId,
+            'status' => 'paid',
+            'currency' => 'USD',
+            'original_base_amount' => 25,
+            'original_local_amount' => 1000,
+            'returned_base_amount' => 0,
+            'returned_local_amount' => 0,
+            'collected_base_amount' => 25,
+            'collected_local_amount' => 1000,
+            'adjusted_base_amount' => 0,
+            'adjusted_local_amount' => 0,
+            'balance_base_amount' => 0,
+            'balance_local_amount' => 0,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        $this->insertInboxEvent($tenant, 'sales_return.updated', [
+            'source_node_code' => 'LOCAL-01',
+            'return' => [
+                'id' => 34,
+                'status' => 'processed',
+                'reason' => 'Cliente devolvio producto',
+                'processed_at' => now()->toISOString(),
+            ],
+            'sale' => [
+                'id' => $nativeSaleId,
+                'source_node_code' => 'SYNC-ORIGEN-DESCONOCIDO',
+            ],
+            'items' => [[
+                'id' => 36,
+                'sale_item_id' => $nativeSaleItemId,
+                'sale_item_source_node_code' => 'SYNC-ORIGEN-DESCONOCIDO',
+                'product_sku' => 'SKU-CLOUD-RET',
+                'warehouse_code' => 'WH-CLOUD',
+                'quantity' => 1,
+                'condition' => 'sellable',
+            ]],
+        ], 34);
+
+        $summary = app(SyncEventApplier::class)->applyPending($tenant);
+
+        $this->assertSame(['applied' => 1, 'failed' => 0, 'ignored' => 0], $summary);
+        $this->assertDatabaseHas('sales_returns', [
+            'tenant_id' => $tenant->id,
+            'sale_id' => $nativeSaleId,
+            'sync_source_node_code' => 'LOCAL-01',
+            'sync_source_id' => 34,
+            'status' => 'processed',
+        ]);
+        $this->assertDatabaseHas('sales_return_items', [
+            'tenant_id' => $tenant->id,
+            'sale_item_id' => $nativeSaleItemId,
+            'sync_source_id' => 36,
+        ]);
+        $this->assertSame(5.0, (float) DB::table('stock_balances')->where('tenant_id', $tenant->id)->where('product_id', $productId)->value('quantity_available'));
+    }
+
+    public function test_pos_order_reversal_from_local_voids_native_cloud_sale_without_duplicating(): void
+    {
+        $tenant = Tenant::create(['name' => 'Empresa reversion nube', 'slug' => 'empresa-reversion-nube']);
+        app(TenantManager::class)->set($tenant);
+        setPermissionsTeamId($tenant->id);
+
+        $branch = Branch::create(['name' => 'Sucursal rev', 'code' => 'BR-REV']);
+        $warehouse = Warehouse::create(['branch_id' => $branch->id, 'name' => 'Almacen rev', 'code' => 'WH-REV']);
+        $productId = Product::query()->insertGetId([
+            'tenant_id' => $tenant->id,
+            'name' => 'Filtro aceite',
+            'sku' => 'SKU-CLOUD-REV',
+            'tracking_type' => Product::TRACKING_QUANTITY,
+            'base_price' => 10,
+            'sale_currency' => Product::CURRENCY_USD,
+        ]);
+
+        DB::table('stock_balances')->insert([
+            'tenant_id' => $tenant->id,
+            'warehouse_id' => $warehouse->id,
+            'product_id' => $productId,
+            'quantity_available' => 2,
+            'quantity_reserved' => 0,
+            'quantity_damaged' => 0,
+        ]);
+
+        $nativeSaleId = DB::table('sales')->insertGetId([
+            'tenant_id' => $tenant->id,
+            'status' => 'confirmed',
+            'total_base_amount' => 10,
+            'total_local_amount' => 400,
+            'sync_source_node_code' => null,
+            'sync_source_id' => null,
+            'confirmed_at' => now(),
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        $nativeOrderId = DB::table('pos_orders')->insertGetId([
+            'tenant_id' => $tenant->id,
+            'sale_id' => $nativeSaleId,
+            'status' => 'paid',
+            'customer_name' => 'Consumidor final',
+            'total_base_amount' => 10,
+            'total_local_amount' => 400,
+            'paid_base_amount' => 10,
+            'paid_local_amount' => 400,
+            'sync_source_node_code' => null,
+            'sync_source_id' => null,
+            'opened_at' => now(),
+            'paid_at' => now(),
+            'closed_at' => now(),
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        DB::table('accounts_receivables')->insert([
+            'tenant_id' => $tenant->id,
+            'sale_id' => $nativeSaleId,
+            'status' => 'paid',
+            'currency' => 'USD',
+            'original_base_amount' => 10,
+            'original_local_amount' => 400,
+            'returned_base_amount' => 0,
+            'returned_local_amount' => 0,
+            'collected_base_amount' => 10,
+            'collected_local_amount' => 400,
+            'adjusted_base_amount' => 0,
+            'adjusted_local_amount' => 0,
+            'balance_base_amount' => 0,
+            'balance_local_amount' => 0,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        $this->insertInboxEvent($tenant, 'pos.order.reversed', [
+            'source_node_code' => 'LOCAL-01',
+            'reversal_id' => 9,
+            'type' => 'reversal',
+            'reason' => 'Venta anulada en caja local',
+            'sale_id' => 999,
+            'pos_order_id' => 888,
+            'pos_order_source_node_code' => 'SYNC-ORIGEN-DESCONOCIDO',
+            'pos_order_source_id' => $nativeOrderId,
+            'sale_source_node_code' => 'SYNC-ORIGEN-DESCONOCIDO',
+            'sale_source_id' => $nativeSaleId,
+            'status' => 'voided',
+            'sale_status' => 'voided',
+            'reversed_base_amount' => '10.0000',
+            'reversed_local_amount' => '400.0000',
+            'items' => [[
+                'id' => 55,
+                'product_sku' => 'SKU-CLOUD-REV',
+                'warehouse_code' => 'WH-REV',
+                'quantity' => '1.0000',
+            ]],
+        ], 888);
+
+        $summary = app(SyncEventApplier::class)->applyPending($tenant);
+
+        $this->assertSame(['applied' => 1, 'failed' => 0, 'ignored' => 0], $summary);
+        $this->assertSame(1, DB::table('pos_orders')->where('tenant_id', $tenant->id)->count());
+        $this->assertSame(1, DB::table('sales')->where('tenant_id', $tenant->id)->count());
+        $this->assertDatabaseHas('pos_orders', ['id' => $nativeOrderId, 'status' => 'voided']);
+        $this->assertDatabaseHas('sales', ['id' => $nativeSaleId, 'status' => 'voided']);
+        $this->assertDatabaseHas('sale_reversals', ['tenant_id' => $tenant->id, 'sale_id' => $nativeSaleId, 'pos_order_id' => $nativeOrderId]);
+        $this->assertSame(3.0, (float) DB::table('stock_balances')->where('tenant_id', $tenant->id)->where('product_id', $productId)->value('quantity_available'));
+    }
+
     private function insertInboxEvent(Tenant $tenant, string $eventType, array $payload, int $aggregateId): void
     {
         $encodedPayload = json_encode($payload);

@@ -9,6 +9,7 @@ use App\Modules\Inventory\Models\ProductUnit;
 use App\Modules\Inventory\Models\StockLot;
 use App\Modules\Inventory\Services\InventoryCostService;
 use App\Modules\Inventory\Services\InventoryMovementService;
+use App\Modules\POS\Models\PosOrder;
 use App\Modules\Products\Models\Product;
 use App\Modules\Products\Models\ProductAudit;
 use App\Modules\Products\Models\ProductImage;
@@ -16,6 +17,7 @@ use App\Modules\Products\Models\ProductImageVariant;
 use App\Modules\Products\Models\ProductVariant;
 use App\Modules\Promotions\Models\Promotion;
 use App\Modules\PurchaseReturns\Models\PurchaseReturn;
+use App\Modules\Sales\Models\Sale;
 use App\Modules\SalesReturns\Models\SalesReturn;
 use App\Modules\SalesReturns\Models\SalesReturnItem;
 use App\Modules\Tenancy\Models\Tenant;
@@ -98,6 +100,7 @@ class SyncEventApplier
         'customer_credit.recorded',
         'stock_lot.updated',
         'product_packaging.upserted',
+        'sales_return.updated',
     ];
 
     private const REPROCESSABLE_EVENT_TYPES = [
@@ -3329,18 +3332,45 @@ class SyncEventApplier
 
     private function applyPosOrderReversed(Tenant $tenant, array $payload, array $event): string
     {
-        $this->applyPosOrder($tenant, $payload, $event);
-
         $sourceNodeCode = $this->sourceNodeCode($tenant, $event, $payload);
         $sourceOrderId = (int) ($payload['pos_order_id'] ?? $event['aggregate_id'] ?? 0);
-        $order = DB::table('pos_orders')
-            ->where('tenant_id', $tenant->id)
-            ->where('sync_source_node_code', $sourceNodeCode)
-            ->where('sync_source_id', $sourceOrderId)
-            ->first();
+        $originOrderNodeCode = mb_strtoupper((string) ($payload['pos_order_source_node_code'] ?? ''));
+        $originOrderId = (int) ($payload['pos_order_source_id'] ?? 0);
+        $isNativeCloudOrder = $originOrderNodeCode === 'SYNC-ORIGEN-DESCONOCIDO' && $originOrderId > 0;
 
-        if (! $order) {
-            throw new RuntimeException("No se encontro la orden POS sincronizada {$sourceOrderId} para aplicar la reversión.");
+        if ($isNativeCloudOrder) {
+            $order = DB::table('pos_orders')
+                ->where('tenant_id', $tenant->id)
+                ->where('id', $originOrderId)
+                ->whereNull('sync_source_node_code')
+                ->first();
+
+            if (! $order) {
+                throw new RuntimeException("No se encontro la orden POS nativa {$originOrderId} para aplicar la reversión.");
+            }
+
+            $now = now();
+            DB::table('pos_orders')->where('tenant_id', $tenant->id)->where('id', $order->id)->update([
+                'status' => PosOrder::STATUS_VOIDED,
+                'updated_at' => $now,
+            ]);
+            DB::table('sales')->where('tenant_id', $tenant->id)->where('id', $order->sale_id)->update([
+                'status' => Sale::STATUS_VOIDED,
+                'updated_at' => $now,
+            ]);
+            app(AccountsReceivableService::class)->voidForReversedSale(Sale::query()->findOrFail($order->sale_id));
+        } else {
+            $this->applyPosOrder($tenant, $payload, $event);
+
+            $order = DB::table('pos_orders')
+                ->where('tenant_id', $tenant->id)
+                ->where('sync_source_node_code', $sourceNodeCode)
+                ->where('sync_source_id', $sourceOrderId)
+                ->first();
+
+            if (! $order) {
+                throw new RuntimeException("No se encontro la orden POS sincronizada {$sourceOrderId} para aplicar la reversión.");
+            }
         }
 
         if (DB::table('sale_reversals')->where('tenant_id', $tenant->id)->where('pos_order_id', $order->id)->exists()) {
@@ -3696,11 +3726,7 @@ class SyncEventApplier
             return 'ignored';
         }
 
-        $saleId = DB::table('sales')
-            ->where('tenant_id', $tenant->id)
-            ->where('sync_source_node_code', $saleSourceNodeCode)
-            ->where('sync_source_id', $sourceSaleId)
-            ->value('id');
+        $saleId = $this->resolveSyncedSaleId($tenant, $saleSourceNodeCode, $sourceSaleId);
 
         if (! $saleId) {
             throw new RuntimeException("No se encontro la venta sincronizada {$sourceSaleId} para aplicar la devolucion.");
@@ -3754,6 +3780,15 @@ class SyncEventApplier
                 ->where('sync_source_node_code', $saleItemSourceNodeCode)
                 ->where('sync_source_id', $sourceSaleItemId)
                 ->first();
+
+            if (! $saleItem && mb_strtoupper($saleItemSourceNodeCode) === 'SYNC-ORIGEN-DESCONOCIDO') {
+                $saleItem = DB::table('sale_items')
+                    ->where('tenant_id', $tenant->id)
+                    ->where('sale_id', (int) $saleId)
+                    ->where('id', $sourceSaleItemId)
+                    ->whereNull('sync_source_node_code')
+                    ->first();
+            }
 
             if (! $saleItem) {
                 throw new RuntimeException("No se encontro el item vendido {$sourceSaleItemId} para aplicar la devolucion.");
@@ -3984,11 +4019,7 @@ class SyncEventApplier
             return 'ignored';
         }
 
-        $saleId = DB::table('sales')
-            ->where('tenant_id', $tenant->id)
-            ->where('sync_source_node_code', mb_strtoupper($saleNodeCode))
-            ->where('sync_source_id', $sourceSaleId)
-            ->value('id');
+        $saleId = $this->resolveSyncedSaleId($tenant, $saleNodeCode, $sourceSaleId);
 
         // Sin la venta replicada no hay a que CxC aplicar: nunca se cae al id
         // numerico (tocaria la CxC de otra venta). La CxC llega con la venta
@@ -4616,6 +4647,35 @@ class SyncEventApplier
             ->where('document_type', mb_strtoupper($documentType))
             ->where('document_number', $documentNumber)
             ->value('id');
+    }
+
+    private function resolveSyncedSaleId(Tenant $tenant, string $saleSourceNodeCode, int $sourceSaleId): ?int
+    {
+        $normalizedNodeCode = mb_strtoupper($saleSourceNodeCode);
+
+        $saleId = DB::table('sales')
+            ->where('tenant_id', $tenant->id)
+            ->where('sync_source_node_code', $normalizedNodeCode)
+            ->where('sync_source_id', $sourceSaleId)
+            ->value('id');
+
+        if ($saleId) {
+            return (int) $saleId;
+        }
+
+        if ($normalizedNodeCode === 'SYNC-ORIGEN-DESCONOCIDO') {
+            $nativeSaleId = DB::table('sales')
+                ->where('tenant_id', $tenant->id)
+                ->where('id', $sourceSaleId)
+                ->whereNull('sync_source_node_code')
+                ->value('id');
+
+            if ($nativeSaleId) {
+                return (int) $nativeSaleId;
+            }
+        }
+
+        return null;
     }
 
     private function sourceNodeCode(Tenant $tenant, array $event, array $payload): string
