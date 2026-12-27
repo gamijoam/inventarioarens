@@ -12,9 +12,14 @@ echo "=== Compilando frontend para BalanzaPro ==="
 cd "$BALANZAPRO_DIR/frontend"
 pnpm run build
 
-# Copiar el build de dist/admin a dist/ para servicio web
+# Promover dist/admin a dist/ limpiando assets antiguos para no inflar el contexto Docker
 if [ -d "$BALANZAPRO_DIR/frontend/dist/admin" ]; then
-  cp -rf "$BALANZAPRO_DIR/frontend/dist/admin/"* "$BALANZAPRO_DIR/frontend/dist/"
+  if [ -d "$BALANZAPRO_DIR/frontend/dist/admin/assets" ]; then
+    mkdir -p "$BALANZAPRO_DIR/frontend/dist/assets"
+    rsync -a --delete "$BALANZAPRO_DIR/frontend/dist/admin/assets/" "$BALANZAPRO_DIR/frontend/dist/assets/"
+  fi
+  [ -f "$BALANZAPRO_DIR/frontend/dist/admin/index.html" ] && cp -f "$BALANZAPRO_DIR/frontend/dist/admin/index.html" "$BALANZAPRO_DIR/frontend/dist/index.html"
+  [ -f "$BALANZAPRO_DIR/frontend/dist/admin/favicon.svg" ] && cp -f "$BALANZAPRO_DIR/frontend/dist/admin/favicon.svg" "$BALANZAPRO_DIR/frontend/dist/favicon.svg"
 fi
 
 chown -R www-data:www-data "$BALANZAPRO_DIR/frontend/dist"

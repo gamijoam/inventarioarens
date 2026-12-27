@@ -146,14 +146,24 @@ deploy_single_instance() {
     mkdir -p "$target_dir/frontend/dist"
     rsync -a --delete "$DIST_DIR/" "$target_dir/frontend/dist/"
     if [ -d "$target_dir/frontend/dist/admin" ]; then
-      cp -rf "$target_dir/frontend/dist/admin/"* "$target_dir/frontend/dist/"
+      if [ -d "$target_dir/frontend/dist/admin/assets" ]; then
+        mkdir -p "$target_dir/frontend/dist/assets"
+        rsync -a --delete "$target_dir/frontend/dist/admin/assets/" "$target_dir/frontend/dist/assets/"
+      fi
+      [ -f "$target_dir/frontend/dist/admin/index.html" ] && cp -f "$target_dir/frontend/dist/admin/index.html" "$target_dir/frontend/dist/index.html"
+      [ -f "$target_dir/frontend/dist/admin/favicon.svg" ] && cp -f "$target_dir/frontend/dist/admin/favicon.svg" "$target_dir/frontend/dist/favicon.svg"
     fi
     chown -R "$target_user:$target_group" "$target_dir/frontend/dist"
   elif [ ! -f "$target_dir/frontend/dist/index.html" ]; then
     echo ">> [2/6] frontend/dist/index.html no existe; compilando frontend..."
     pnpm --dir "$target_dir/frontend" run build
     if [ -d "$target_dir/frontend/dist/admin" ]; then
-      cp -rf "$target_dir/frontend/dist/admin/"* "$target_dir/frontend/dist/"
+      if [ -d "$target_dir/frontend/dist/admin/assets" ]; then
+        mkdir -p "$target_dir/frontend/dist/assets"
+        rsync -a --delete "$target_dir/frontend/dist/admin/assets/" "$target_dir/frontend/dist/assets/"
+      fi
+      [ -f "$target_dir/frontend/dist/admin/index.html" ] && cp -f "$target_dir/frontend/dist/admin/index.html" "$target_dir/frontend/dist/index.html"
+      [ -f "$target_dir/frontend/dist/admin/favicon.svg" ] && cp -f "$target_dir/frontend/dist/admin/favicon.svg" "$target_dir/frontend/dist/favicon.svg"
     fi
     chown -R "$target_user:$target_group" "$target_dir/frontend/dist"
   else
@@ -172,7 +182,9 @@ deploy_single_instance() {
     if docker compose -f "$coolify_compose" config --services | grep -qx "scheduler"; then
       services+=("scheduler")
     fi
-    docker compose -f "$coolify_compose" build "${services[@]}"
+    for svc in "${services[@]}"; do
+      docker compose -f "$coolify_compose" build "$svc"
+    done
     docker compose -f "$coolify_compose" up -d --no-recreate db redis
     docker compose -f "$coolify_compose" up -d --no-deps "${services[@]}"
     docker compose -f "$coolify_compose" start db redis || true
